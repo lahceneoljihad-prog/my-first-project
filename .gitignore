@@ -1,0 +1,7 @@
+# أسرار وبيانات محلية، لا ترفعها أبدًا
+.env
+football-bot/.env
+football-bot/state.json
+football-bot/cache/
+__pycache__/
+*.pyc
