@@ -52,7 +52,7 @@ def env(name, default=""):
 TELEGRAM_TOKEN = env("TELEGRAM_BOT_TOKEN", "")
 FOOTBALL_KEY = env("FOOTBALL_DATA_API_KEY", "")
 GEMINI_KEY = env("GEMINI_API_KEY", "")
-GEMINI_MODEL = env("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = env("GEMINI_MODEL", "")  # فارغ = اختيار تلقائي لأحدث نموذج flash
 ANTHROPIC_KEY = env("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL = env("CLAUDE_MODEL", "claude-sonnet-5-5")
 TIMEZONE = env("TIMEZONE", "Africa/Casablanca")
@@ -263,6 +263,44 @@ def _extract_json(text):
     return json.loads(text[start : end + 1])
 
 
+_gemini_model_cache = ""
+
+
+def pick_gemini_model():
+    """يسأل Google عن النماذج المتاحة ويختار أحدث نموذج flash مستقر."""
+    global _gemini_model_cache
+    if GEMINI_MODEL:
+        return GEMINI_MODEL
+    if _gemini_model_cache:
+        return _gemini_model_cache
+    import re
+
+    data = http_json(
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+        headers={"x-goog-api-key": GEMINI_KEY},
+    )
+    bad = ("lite", "image", "tts", "live", "audio", "thinking", "exp", "preview",
+           "vision", "embedding", "robotics", "computer", "learnlm", "latest")
+    best = None
+    for m in data.get("models", []):
+        name = m.get("name", "").replace("models/", "")
+        if "generateContent" not in m.get("supportedGenerationMethods", []):
+            continue
+        if not name.startswith("gemini-") or "flash" not in name:
+            continue
+        if any(b in name for b in bad):
+            continue
+        ver = re.match(r"gemini-(\d+(?:\.\d+)?)", name)
+        key = (float(ver.group(1)) if ver else 0, -len(name))
+        if best is None or key > best[0]:
+            best = (key, name)
+    if best is None:
+        raise RuntimeError("لم أجد نموذج Gemini مناسبًا لهذا المفتاح")
+    _gemini_model_cache = best[1]
+    log.info("نموذج Gemini المختار: %s", _gemini_model_cache)
+    return _gemini_model_cache
+
+
 def ask_ai(match_info):
     """يحلل المباراة بـ Gemini (مجاني) إن وُجد مفتاحه، وإلا بـ Claude."""
     prompt = (
@@ -273,7 +311,7 @@ def ask_ai(match_info):
     )
     if GEMINI_KEY:
         res = http_json(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{pick_gemini_model()}:generateContent",
             method="POST",
             headers={"x-goog-api-key": GEMINI_KEY},
             body={
@@ -363,6 +401,7 @@ def build_daily(day):
             messages = ["لا توجد مباريات في البطولات المتاحة اليوم."]
         else:
             messages = [format_schedule(matches)]
+            analyzed = 0
             for m in matches[:MAX_MATCHES]:
                 info = {
                     "competition": (m.get("competition") or {}).get("name"),
@@ -376,16 +415,19 @@ def build_daily(day):
                 }
                 try:
                     messages.append(format_match(m, ask_ai(info)))
+                    analyzed += 1
                 except Exception as e:
                     log.error("فشل تحليل %s: %s", m["homeTeam"]["name"], e)
-            if len(matches) > MAX_MATCHES:
+            if analyzed == 0:
+                messages.append("⚠️ تعذر تحليل المباريات اليوم، سأحاول مجددًا لاحقًا.")
+            elif analyzed < len(matches):
                 messages.append(
-                    f"ℹ️ تم تحليل أول {MAX_MATCHES} مباريات فقط من أصل {len(matches)}."
+                    f"ℹ️ تم تحليل {analyzed} مباريات فقط من أصل {len(matches)}."
                 )
             messages.append(DISCLAIMER)
 
         # لا نحفظ التقرير إن لم يُنتج أي تحليل (حتى نعيد المحاولة لاحقًا)
-        if len(messages) > 2 or not matches:
+        if not matches or analyzed > 0:
             cache_file.write_text(
                 json.dumps(messages, ensure_ascii=False), encoding="utf-8"
             )
