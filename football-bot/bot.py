@@ -474,6 +474,18 @@ def poll():
             time.sleep(5)
 
 
+def run_once():
+    """وضع GitHub Actions: يبني تقرير اليوم ويرسله إلى CHAT_IDS ثم ينتهي."""
+    chat_ids = [c.strip() for c in os.environ.get("CHAT_IDS", "").split(",") if c.strip()]
+    if not chat_ids:
+        sys.exit("المتغير CHAT_IDS ناقص (رقم محادثتك في تيليجرام)")
+    messages = build_daily(datetime.now(TZ).date())
+    for chat_id in chat_ids:
+        for msg in messages:
+            send_text(chat_id, msg)
+    log.info("تم الإرسال إلى %d محادثة", len(chat_ids))
+
+
 def main():
     required = {
         "TELEGRAM_BOT_TOKEN": TELEGRAM_TOKEN,
@@ -484,6 +496,10 @@ def main():
         missing.append("GEMINI_API_KEY (أو ANTHROPIC_API_KEY)")
     if missing:
         sys.exit("المتغيرات الناقصة في ملف .env: " + ", ".join(missing))
+
+    if "--once" in sys.argv:
+        run_once()
+        return
 
     threading.Thread(target=scheduler, daemon=True).start()
     try:

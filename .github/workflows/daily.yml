@@ -1,0 +1,25 @@
+name: Daily football predictions
+
+on:
+  schedule:
+    - cron: "0 8 * * *"   # كل يوم 08:00 بتوقيت UTC
+  workflow_dispatch:       # للتشغيل اليدوي من زر Run workflow
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Send today's predictions
+        working-directory: football-bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CHAT_IDS: ${{ secrets.CHAT_IDS }}
+          TIMEZONE: Africa/Casablanca
+        run: python bot.py --once
