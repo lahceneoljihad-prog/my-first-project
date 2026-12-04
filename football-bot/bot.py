@@ -2,7 +2,7 @@
 """بوت تيليجرام لتحليل مباريات اليوم وإرسال توقعات يومية.
 
 - يجلب مباريات اليوم من football-data.org
-- يحلل كل مباراة بواسطة Claude (الشكل الأخير + المواجهات المباشرة)
+- يحلل كل مباراة بالذكاء الاصطناعي: Gemini (مجاني) أو Claude (الشكل الأخير + المواجهات المباشرة)
 - يرسل التوصيات يوميًا لكل المشتركين
 
 لا يحتاج أي مكتبة خارجية: Python 3.9+ فقط.
@@ -45,6 +45,8 @@ load_env(BASE / ".env")
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 FOOTBALL_KEY = os.environ.get("FOOTBALL_DATA_API_KEY", "")
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
 TIMEZONE = os.environ.get("TIMEZONE", "Africa/Casablanca")
@@ -248,13 +250,35 @@ JSON_SCHEMA_HINT = """أعد JSON بهذا الشكل بالضبط:
 }"""
 
 
-def ask_claude(match_info):
+def _extract_json(text):
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end == -1:
+        raise ValueError("رد الذكاء الاصطناعي لا يحتوي على JSON")
+    return json.loads(text[start : end + 1])
+
+
+def ask_ai(match_info):
+    """يحلل المباراة بـ Gemini (مجاني) إن وُجد مفتاحه، وإلا بـ Claude."""
     prompt = (
         "حلل هذه المباراة وأعطني التوقعات.\n\n"
         + json.dumps(match_info, ensure_ascii=False, indent=2)
         + "\n\n"
         + JSON_SCHEMA_HINT
     )
+    if GEMINI_KEY:
+        res = http_json(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
+            method="POST",
+            headers={"x-goog-api-key": GEMINI_KEY},
+            body={
+                "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.3},
+            },
+        )
+        parts = ((res.get("candidates") or [{}])[0].get("content") or {}).get("parts", [])
+        return _extract_json("".join(p.get("text", "") for p in parts))
+
     res = http_json(
         "https://api.anthropic.com/v1/messages",
         method="POST",
@@ -266,13 +290,12 @@ def ask_claude(match_info):
             "messages": [{"role": "user", "content": prompt}],
         },
     )
-    text = "".join(
-        b.get("text", "") for b in res.get("content", []) if b.get("type") == "text"
+    return _extract_json(
+        "".join(b.get("text", "") for b in res.get("content", []) if b.get("type") == "text")
     )
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1:
-        raise ValueError("رد Claude لا يحتوي على JSON")
-    return json.loads(text[start : end + 1])
+
+
+ask_claude = ask_ai  # للتوافق
 
 
 def pct(value):
@@ -346,7 +369,7 @@ def build_daily(day):
                     "injuries": "غير متوفرة في مصدر البيانات",
                 }
                 try:
-                    messages.append(format_match(m, ask_claude(info)))
+                    messages.append(format_match(m, ask_ai(info)))
                 except Exception as e:
                     log.error("فشل تحليل %s: %s", m["homeTeam"]["name"], e)
             if len(matches) > MAX_MATCHES:
@@ -455,9 +478,10 @@ def main():
     required = {
         "TELEGRAM_BOT_TOKEN": TELEGRAM_TOKEN,
         "FOOTBALL_DATA_API_KEY": FOOTBALL_KEY,
-        "ANTHROPIC_API_KEY": ANTHROPIC_KEY,
     }
     missing = [name for name, value in required.items() if not value]
+    if not (GEMINI_KEY or ANTHROPIC_KEY):
+        missing.append("GEMINI_API_KEY (أو ANTHROPIC_API_KEY)")
     if missing:
         sys.exit("المتغيرات الناقصة في ملف .env: " + ", ".join(missing))
 
