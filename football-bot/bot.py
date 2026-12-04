@@ -43,15 +43,21 @@ def load_env(path: Path) -> None:
 
 load_env(BASE / ".env")
 
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-FOOTBALL_KEY = os.environ.get("FOOTBALL_DATA_API_KEY", "")
-GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
-TIMEZONE = os.environ.get("TIMEZONE", "Africa/Casablanca")
-SEND_HOUR = int(os.environ.get("SEND_HOUR", "9"))
-MAX_MATCHES = int(os.environ.get("MAX_MATCHES", "6"))
+
+def env(name, default=""):
+    """يقرأ متغير بيئة ويحذف المسافات والأسطر الزائدة (تدخل أحيانًا عند اللصق)."""
+    return os.environ.get(name, default).strip()
+
+
+TELEGRAM_TOKEN = env("TELEGRAM_BOT_TOKEN", "")
+FOOTBALL_KEY = env("FOOTBALL_DATA_API_KEY", "")
+GEMINI_KEY = env("GEMINI_API_KEY", "")
+GEMINI_MODEL = env("GEMINI_MODEL", "gemini-2.5-flash")
+ANTHROPIC_KEY = env("ANTHROPIC_API_KEY", "")
+CLAUDE_MODEL = env("CLAUDE_MODEL", "claude-sonnet-5-5")
+TIMEZONE = env("TIMEZONE", "Africa/Casablanca")
+SEND_HOUR = int(env("SEND_HOUR", "9"))
+MAX_MATCHES = int(env("MAX_MATCHES", "6"))
 
 STATE_FILE = BASE / "state.json"
 CACHE_DIR = BASE / "cache"
@@ -476,7 +482,7 @@ def poll():
 
 def run_once():
     """وضع GitHub Actions: يبني تقرير اليوم ويرسله إلى CHAT_IDS ثم ينتهي."""
-    chat_ids = [c.strip() for c in os.environ.get("CHAT_IDS", "").split(",") if c.strip()]
+    chat_ids = [c.strip() for c in env("CHAT_IDS", "").split(",") if c.strip()]
     if not chat_ids:
         sys.exit("المتغير CHAT_IDS ناقص (رقم محادثتك في تيليجرام)")
     messages = build_daily(datetime.now(TZ).date())
