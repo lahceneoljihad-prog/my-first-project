@@ -413,11 +413,18 @@ def build_daily(day):
                     "head_to_head": head_to_head(m["id"]),
                     "injuries": "غير متوفرة في مصدر البيانات",
                 }
-                try:
-                    messages.append(format_match(m, ask_ai(info)))
-                    analyzed += 1
-                except Exception as e:
-                    log.error("فشل تحليل %s: %s", m["homeTeam"]["name"], e)
+                for attempt in range(1, 4):
+                    try:
+                        messages.append(format_match(m, ask_ai(info)))
+                        analyzed += 1
+                        break
+                    except Exception as e:
+                        log.error(
+                            "فشل تحليل %s (محاولة %d/3): %s",
+                            m["homeTeam"]["name"], attempt, e,
+                        )
+                        if attempt < 3:
+                            time.sleep(15 * attempt)
             if analyzed == 0:
                 messages.append("⚠️ تعذر تحليل المباريات اليوم، سأحاول مجددًا لاحقًا.")
             elif analyzed < len(matches):
