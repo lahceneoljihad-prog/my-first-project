@@ -263,42 +263,79 @@ def _extract_json(text):
     return json.loads(text[start : end + 1])
 
 
-_gemini_model_cache = ""
+_gemini_models_cache = []
+_gemini_bad = set()  # نماذج فشلت (ضغط/انتهاء مهلة) أثناء هذا التشغيل
 
 
-def pick_gemini_model():
-    """يسأل Google عن النماذج المتاحة ويختار أحدث نموذج flash مستقر."""
-    global _gemini_model_cache
+def list_gemini_models():
+    """يسأل Google عن النماذج المتاحة ويرتبها: الأحدث أولًا، ثم الأقدم، وأخيرًا نماذج lite.
+
+    الترتيب مهم لأن النموذج الأحدث يكون أحيانًا مزدحمًا (خطأ 503)،
+    فننتقل تلقائيًا إلى التالي بدل أن نفشل.
+    """
+    global _gemini_models_cache
     if GEMINI_MODEL:
-        return GEMINI_MODEL
-    if _gemini_model_cache:
-        return _gemini_model_cache
+        return [GEMINI_MODEL]
+    if _gemini_models_cache:
+        return _gemini_models_cache
     import re
 
     data = http_json(
         "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
         headers={"x-goog-api-key": GEMINI_KEY},
     )
-    bad = ("lite", "image", "tts", "live", "audio", "thinking", "exp", "preview",
+    bad = ("image", "tts", "live", "audio", "thinking", "exp", "preview",
            "vision", "embedding", "robotics", "computer", "learnlm", "latest")
-    best = None
+    regular, lite = [], []
     for m in data.get("models", []):
         name = m.get("name", "").replace("models/", "")
         if "generateContent" not in m.get("supportedGenerationMethods", []):
             continue
         if not name.startswith("gemini-") or "flash" not in name:
             continue
-        if any(b in name for b in bad):
+        if any(x in name for x in bad):
             continue
         ver = re.match(r"gemini-(\d+(?:\.\d+)?)", name)
         key = (float(ver.group(1)) if ver else 0, -len(name))
-        if best is None or key > best[0]:
-            best = (key, name)
-    if best is None:
+        (lite if "lite" in name else regular).append((key, name))
+    ordered = [n for _, n in sorted(regular, reverse=True)] + [
+        n for _, n in sorted(lite, reverse=True)
+    ]
+    if not ordered:
         raise RuntimeError("لم أجد نموذج Gemini مناسبًا لهذا المفتاح")
-    _gemini_model_cache = best[1]
-    log.info("نموذج Gemini المختار: %s", _gemini_model_cache)
-    return _gemini_model_cache
+    _gemini_models_cache = ordered
+    log.info("نماذج Gemini المتاحة بالترتيب: %s", ", ".join(ordered))
+    return ordered
+
+
+def _ask_gemini(prompt):
+    last_err = None
+    models = list_gemini_models()
+    for model in models:
+        if model in _gemini_bad:
+            continue
+        try:
+            res = http_json(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                method="POST",
+                headers={"x-goog-api-key": GEMINI_KEY},
+                body={
+                    "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 0.3},
+                },
+                timeout=45,
+            )
+            parts = ((res.get("candidates") or [{}])[0].get("content") or {}).get("parts", [])
+            result = _extract_json("".join(p.get("text", "") for p in parts))
+            log.info("تم التحليل بالنموذج %s", model)
+            return result
+        except Exception as e:
+            last_err = e
+            _gemini_bad.add(model)
+            log.warning("النموذج %s فشل (%s)، سأجرب التالي", model, str(e)[:80])
+    _gemini_bad.clear()  # نعيد المحاولة من جديد في المرة القادمة
+    raise RuntimeError(f"فشلت كل نماذج Gemini: {last_err}")
 
 
 def ask_ai(match_info):
@@ -310,18 +347,7 @@ def ask_ai(match_info):
         + JSON_SCHEMA_HINT
     )
     if GEMINI_KEY:
-        res = http_json(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{pick_gemini_model()}:generateContent",
-            method="POST",
-            headers={"x-goog-api-key": GEMINI_KEY},
-            body={
-                "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.3},
-            },
-        )
-        parts = ((res.get("candidates") or [{}])[0].get("content") or {}).get("parts", [])
-        return _extract_json("".join(p.get("text", "") for p in parts))
+        return _ask_gemini(prompt)
 
     res = http_json(
         "https://api.anthropic.com/v1/messages",
